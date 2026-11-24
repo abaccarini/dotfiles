@@ -217,4 +217,4 @@ export PATH="$HOME/.local/bin:$PATH"
 (( $+commands[zoxide] )) && eval "$(zoxide init zsh)"
 
 # Machine-local settings and aliases (untracked).
-[[ -f ~/.zshrc.local ]] && source ~/.zshrc.local
+if [[ -f ~/.zshrc.local ]]; then source ~/.zshrc.local; fi
