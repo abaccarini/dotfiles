@@ -218,3 +218,29 @@ export PATH="$HOME/.local/bin:$PATH"
 
 # Machine-local settings and aliases (untracked).
 if [[ -f ~/.zshrc.local ]]; then source ~/.zshrc.local; fi
+
+# unz: unzip like Archive Utility — keep a single top-level folder as-is,
+# otherwise extract into a folder named after the zip. Drops __MACOSX.
+unz() {
+  local zip name tmp dest src
+  local -a items
+  for zip in "$@"; do
+    name=${zip:t:r}
+    tmp=$(mktemp -d "./.unz.XXXXXX") || return 1
+    unzip -q "$zip" -d "$tmp" || { rm -rf "$tmp"; return 1; }
+    rm -rf "$tmp/__MACOSX"
+    items=("$tmp"/*(DN))
+    if (( ${#items} == 1 )) && [[ -d ${items[1]} ]]; then
+      dest=${items[1]:t}; src=${items[1]}
+    else
+      dest=$name; src=$tmp
+    fi
+    if [[ -e $dest ]]; then
+      echo "unz: '$dest' already exists; left contents in $tmp" >&2
+      continue
+    fi
+    mv "$src" "./$dest"
+    [[ -d $tmp ]] && rmdir "$tmp" 2>/dev/null
+    echo "→ $dest/"
+  done
+}
