@@ -101,6 +101,9 @@ return {
     -- vim.g.vimtex_format_enabled = 1
 
     vim.g.vimtex_syntax_nospell_comments = 1
+    -- fontawesome5's syntax addon adds ~1,450 icon patterns that are tried at every
+    -- position; in a project that loads the package it made each redraw ~60 ms.
+    vim.g.vimtex_syntax_packages = { fontawesome5 = { load = 0 } }
 
     if vim.loop.os_uname().sysname == 'Darwin' then
       vim.g.vimtex_view_method = 'skim'
