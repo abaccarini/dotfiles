@@ -45,6 +45,47 @@ return {
     end
     local c_drac = require '../drac_lualine'
 
+    -- VimTeX continuous compiler (latexmk -pvc). Hidden unless it is running for this
+    -- buffer; compiler.status: 1 compiling, 2 last build OK, 3 last build failed.
+    -- Glyphs are \u escapes because Nerd Font private-use characters get lost in edits.
+    local vimtex_labels = {
+      [1] = '\u{f0453} TeX Compiling\u{2026}', -- nf-md-refresh
+      [2] = '\u{f00c} TeX Compiler running', -- nf-fa-check
+      [3] = '\u{f00d} TeX Compile failed', -- nf-fa-times
+    }
+    local vimtex_colors = { [1] = 'yellow', [2] = 'green', [3] = 'red' }
+    local function vimtex_compiler_status()
+      if vim.bo.filetype ~= 'tex' or vim.fn.exists 'b:vimtex.compiler' == 0 then
+        return nil
+      end
+      local ok, running = pcall(vim.fn.eval, 'b:vimtex.compiler.is_running()')
+      if not ok or running ~= 1 then
+        return nil
+      end
+      return vim.fn.eval 'b:vimtex.compiler.status'
+    end
+    local function vimtex_status()
+      return vimtex_labels[vimtex_compiler_status()] or ''
+    end
+    local function vimtex_color()
+      local c = vimtex_colors[vimtex_compiler_status()]
+      return c and { fg = require('colors')[c] } or nil
+    end
+
+    vim.api.nvim_create_autocmd('User', {
+      group = vim.api.nvim_create_augroup('LualineVimtex', { clear = true }),
+      pattern = {
+        'VimtexEventCompileStarted',
+        'VimtexEventCompiling',
+        'VimtexEventCompileSuccess',
+        'VimtexEventCompileFailed',
+        'VimtexEventCompileStopped',
+      },
+      callback = function()
+        require('lualine').refresh()
+      end,
+    })
+
     vim.o.shortmess = vim.o.shortmess .. 'S'
     require('lualine').setup {
       options = {
@@ -109,6 +150,7 @@ return {
 
         lualine_x = {
           { 'searchcount', draw_empty = true },
+          { vimtex_status, color = vimtex_color },
           { 'filetype', padding = { right = 0 }, colored = false, icon = '' },
           'progress',
           { 'location', padding = { right = 1 } },
