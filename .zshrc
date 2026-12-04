@@ -156,6 +156,8 @@ alias tmac="tmux new -A -s"
 alias conf='cd ~/.config' 
 # alias nvimdiff='nvim -d'
 
+alias mls='cd ~/work/hoth-mls/' 
+
 alias drop='cd ~/Dropbox' 
 alias dorp='cd ~/Dropbox' 
 

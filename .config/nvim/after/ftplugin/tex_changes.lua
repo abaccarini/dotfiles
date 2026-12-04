@@ -1,13 +1,18 @@
--- Review suggested edits (\chg, \chgdel, \chgrep, and \abdel, a deletion with a note) and notes
+-- Review suggested edits (\chg, \chgdel, \chgrep, their green second color \chgii, \chgiidel and
+-- \chgiirep, and \abdel, a deletion with a note) and notes
 -- (\ab, \claude, \abon, \claudeon, the second review round's \claudeii and \claudeiion, the
--- third's \claudeiii and \claudeiiion, the fourth's \claudeiv and \claudeivon, and the fifth's
--- \claudev and \claudevon); the macros are in the paper's preamble/macros.tex.
+-- third's \claudeiii and \claudeiiion, the fourth's \claudeiv and \claudeivon, the fifth's
+-- \claudev and \claudevon, the sixth's \claudevi and \claudevion, the seventh's \claudevii and
+-- \claudeviion, the eighth's \claudeviii and \claudeviiion, the ninth's \claudeix and
+-- \claudeixon, and the tenth's \claudex and \claudexon), and \punctflag, which marks
+-- a colon or semicolon for rework; the macros are in the paper's preamble/macros.tex.
 --   <leader>ea, <leader>er   accept / reject the edit under the cursor (a note is removed either
 --                            way, leaving the text an \abon, \claudeon, \claudeiion, \claudeiiion,
---                            \claudeivon or \claudevon is on); in
+--                            \claudeivon, \claudevon, \claudevion, \claudeviion, \claudeviiion, \claudeixon or
+--                            \claudexon is on); in
 --                            visual mode, every edit in the selection
 --   <leader>eA               accept every edit in the file, keeping the notes
---   ]e, [e                   next / previous edit or note
+--   ]e, [e                   next / previous edit or note, skipping commented-out ones
 -- `:[range]ChgAccept[!]` and `:[range]ChgReject[!]` do the same; with a range, `!` also removes
 -- the notes in it.  The whole command is one undo step.  Nothing is reflowed: <leader>F (from
 -- tex.lua) does that, and `gv<leader>F` after a visual accept or reject.
@@ -19,6 +24,9 @@ local macros = {
   chg = { nargs = 1, accept = 1, reject = false },
   chgdel = { nargs = 1, accept = false, reject = 1 },
   chgrep = { nargs = 2, accept = 2, reject = 1 },
+  chgii = { nargs = 1, accept = 1, reject = false },
+  chgiidel = { nargs = 1, accept = false, reject = 1 },
+  chgiirep = { nargs = 2, accept = 2, reject = 1 },
   ab = { nargs = 1, accept = false, reject = false, note = true },
   claude = { nargs = 1, accept = false, reject = false, note = true },
   abon = { nargs = 2, accept = 1, reject = 1, note = true },
@@ -31,10 +39,22 @@ local macros = {
   claudeivon = { nargs = 2, accept = 1, reject = 1, note = true },
   claudev = { nargs = 1, accept = false, reject = false, note = true },
   claudevon = { nargs = 2, accept = 1, reject = 1, note = true },
+  claudevi = { nargs = 1, accept = false, reject = false, note = true },
+  claudevion = { nargs = 2, accept = 1, reject = 1, note = true },
+  claudevii = { nargs = 1, accept = false, reject = false, note = true },
+  claudeviion = { nargs = 2, accept = 1, reject = 1, note = true },
+  claudeviii = { nargs = 1, accept = false, reject = false, note = true },
+  claudeviiion = { nargs = 2, accept = 1, reject = 1, note = true },
+  claudeix = { nargs = 1, accept = false, reject = false, note = true },
+  claudeixon = { nargs = 2, accept = 1, reject = 1, note = true },
+  claudex = { nargs = 1, accept = false, reject = false, note = true },
+  claudexon = { nargs = 2, accept = 1, reject = 1, note = true },
   abdel = { nargs = 2, accept = false, reject = 1 },
+  -- a colon or semicolon flagged for rework; removing the flag keeps the mark
+  punctflag = { nargs = 1, accept = 1, reject = 1, note = true },
 }
 local search_pattern =
-  [[\\\%(chg\|chgdel\|chgrep\|ab\|claude\|abon\|claudeon\|claudeii\|claudeiion\|claudeiii\|claudeiiion\|claudeiv\|claudeivon\|claudev\|claudevon\|abdel\){]]
+  [[\\\%(chg\|chgdel\|chgrep\|chgii\|chgiidel\|chgiirep\|ab\|claude\|abon\|claudeon\|claudeii\|claudeiion\|claudeiii\|claudeiiion\|claudeiv\|claudeivon\|claudev\|claudevon\|claudevi\|claudevion\|claudevii\|claudeviion\|claudeviii\|claudeviiion\|claudeix\|claudeixon\|claudex\|claudexon\|abdel\|punctflag\){]]
 
 local function buf_lines()
   return vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
@@ -244,10 +264,19 @@ end
 local function map(mode, lhs, rhs, desc)
   vim.keymap.set(mode, lhs, rhs, { buffer = bufnr, desc = desc })
 end
+-- Skips a match in a comment or after a backslash (`\\chg{`), as scan() does; search() calls it
+-- with the cursor on the match.
+local function not_a_macro()
+  local col = vim.api.nvim_win_get_cursor(0)[2]
+  local line = vim.api.nvim_get_current_line()
+  return (col + 1 > comment_start(line) or line:sub(col, col) == '\\') and 1 or 0
+end
 local function jump(flags)
   return function()
     for _ = 1, vim.v.count1 do
-      vim.fn.search(search_pattern, flags)
+      if vim.fn.search(search_pattern, flags, 0, 0, not_a_macro) == 0 then
+        break
+      end
     end
   end
 end

@@ -274,6 +274,23 @@ fmta(
     )
     -- { condition = line_begin }
   ),
+
+  s(
+    { trig = 'eni', snippetType = 'autosnippet' },
+    fmta(
+      [[
+      \begin{enumerate*}
+          \item <>
+      \end{enumerate*}
+      <>
+      ]],
+      {
+        i(1),
+        i(2),
+      }
+    )
+  ),
+
   s(
     { trig = 'enn', snippetType = 'autosnippet' },
     fmta(

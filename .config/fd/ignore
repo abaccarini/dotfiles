@@ -27,3 +27,5 @@
 *.bst
 *.bbx
 *.cbx
+*.loc
+*.soc

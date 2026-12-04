@@ -1,6 +1,7 @@
 -- Hard-wrap text to match the file being edited, on demand only: nothing wraps or reflows on its
 -- own.  The width (and whether sentences end with two spaces) is inferred from the file's own
--- wrapped lines and set as 'textwidth'; `:setlocal tw=N` sets one for a file with no width to infer.
+-- wrapped lines and set as 'textwidth'.  A file with no width to infer is reflowed to
+-- `default_width`; `:setlocal tw=N` sets another.
 --
 -- <leader>F (`:TexReflow`) reflows the block of prose around the cursor; in visual mode
 -- (`:[range]TexReflow`), every block with a line in the selection.  A block is reflowed with `gw`
@@ -51,26 +52,41 @@ local function ends_row(s)
   return s:match '\\\\%s*$' ~= nil or s:match '\\\\%[[^%]]*%]%s*$' ~= nil
 end
 
--- The width the file is wrapped at: the 90th percentile of lines that wrap into the next one, so
--- that overlong lines not yet reflowed are ignored.  A file with few such lines, or ragged ones
--- (unwrapped, or one sentence per line), is not treated as wrapped.
+-- The width the file is wrapped at.  A line of width `len` that wraps into a next line starting
+-- with a word of width `word` was filled at any width tw with len <= tw < len + 1 + word; the
+-- inferred width is the one the most such lines agree on (the larger on a tie, so no line that
+-- fits is rewrapped).  Lines edited since the file was filled (overlong, or short) disagree, so a
+-- width needs only 35% of the lines: a file written one sentence per line, or wrapped by hand,
+-- has its best width shared by about 10-20%.  A file with fewer than 10 such lines is not
+-- treated as wrapped.
 local function infer_width(lines)
-  local widths = {}
+  local spans = {}
   for i = 1, #lines - 1 do
     local cur = lines[i]:gsub('%s+$', '')
-    if prose(cur) and prose(lines[i + 1]) and not ends_row(cur) then
-      widths[#widths + 1] = vim.api.nvim_strwidth(cur)
+    local word = lines[i + 1]:match '^%s*(%S+)'
+    if word and prose(cur) and prose(lines[i + 1]) and not ends_row(cur) then
+      local len = vim.api.nvim_strwidth(cur)
+      spans[#spans + 1] = { len, len + vim.api.nvim_strwidth(word) }
     end
   end
-  if #widths < 10 then
+  if #spans < 10 then
     return 0
   end
-  table.sort(widths)
-  local tw = widths[math.ceil(#widths * 0.9)]
-  local tight = #vim.tbl_filter(function(w)
-    return w > tw - 20 and w <= tw
-  end, widths)
-  return tight >= 0.6 * #widths and tw or 0
+  local best, tw = 0, 0
+  for _, s in ipairs(spans) do
+    for _, t in ipairs { s[1], s[2] } do
+      local n = 0
+      for _, o in ipairs(spans) do
+        if o[1] <= t and t <= o[2] then
+          n = n + 1
+        end
+      end
+      if n > best or (n == best and t > tw) then
+        best, tw = n, t
+      end
+    end
+  end
+  return best >= 0.35 * #spans and tw or 0
 end
 
 local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
@@ -200,12 +216,22 @@ end
 
 local ns = vim.api.nvim_create_namespace 'tex_reflow'
 
+-- The width a reflow uses when none can be inferred.
+local default_width = 100
+
 -- Reflow every block with a line in line1..line2 (without a range, the cursor line).
 local function reflow(line1, line2)
   local tw = vim.bo[bufnr].textwidth
   if tw == 0 then
-    vim.notify('No width to reflow to: set one with :setlocal tw=N', vim.log.levels.WARN)
-    return
+    -- The file may have had no wrapped text yet when it was opened.
+    tw = infer_width(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+    if tw == 0 then
+      -- Too few wrapped lines, or too few agreeing on a width (a file with many tables, or
+      -- edited by hand since it was filled): use the width the wrapped files mostly share.
+      tw = default_width
+      vim.notify(('No width to infer: reflowing to %d (:setlocal tw=N for another)'):format(tw))
+    end
+    vim.bo[bufnr].textwidth = tw
   end
   local blocks, lnum = {}, line1
   while lnum <= line2 do

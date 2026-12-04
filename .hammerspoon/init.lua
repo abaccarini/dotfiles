@@ -28,11 +28,6 @@ local terminals = {
   ['dev.warp.Warp-Stable'] = true,
 }
 
-local function terminal_is_frontmost()
-  local app = hs.application.frontmostApplication()
-  return app ~= nil and terminals[app:bundleID()] == true
-end
-
 -- [[ Ctrl+scroll up/down → bigger/smaller text, everywhere ]]
 -- Sends ⌘+ and ⌘−. ⌘+ goes out as ⌘⇧=: Cocoa and Electron menus only match the
 -- shifted key, and kitty, browsers and Cursor accept it too. "Up" is whatever
@@ -106,7 +101,7 @@ local function on_scroll(e)
   return true
 end
 
--- [[ Ctrl(+Shift)+click → Cmd(+Shift)+click, except in terminals ]]
+-- [[ Ctrl(+Shift)+click → Cmd(+Shift)+click, except on terminals ]]
 -- Mirrors the Karabiner Ctrl→Cmd keyboard rule, so Opt and Cmd combos are left
 -- alone. The modifier is swapped on the click events themselves, so drags and
 -- trackpad taps work too. Context menus are on right-click now, outside terminals.
@@ -114,9 +109,11 @@ end
 -- [[ Cmd+click → Shift+Cmd+click in Skim ]]
 -- Skim's SyncTeX backward search (jump to the source line in Neovim) is fixed to
 -- ⇧⌘-click, with no setting to change it; Skim's own ⌘-click takes a snapshot.
--- This runs after the Ctrl swap, so a Ctrl+click turned ⌘-click counts too. It
--- goes by the window under the pointer, not the frontmost app: after an inverse
--- search kitty is in front, and the next ⌘-click lands on Skim behind it.
+-- This runs after the Ctrl swap, so a Ctrl+click turned ⌘-click counts too.
+--
+-- Both go by the window under the pointer, not the frontmost app: every inverse
+-- search brings kitty to the front (nvim's VimtexEventViewReverse hook), and the
+-- next click lands on Skim behind it.
 
 local SKIM = 'net.sourceforge.skim-app.skim'
 local CTRL = masks.control | masks.deviceLeftControl | masks.deviceRightControl
@@ -127,35 +124,117 @@ local SHIFT = masks.shift | masks.deviceLeftShift
 local remap_click = false
 local sync_click = false
 
+local function contains(b, p)
+  return p.x >= b.X and p.x < b.X + b.Width and p.y >= b.Y and p.y < b.Y + b.Height
+end
+
+-- The bundle ID of the app whose window is under p (nil if none), and the window.
+--
 -- hs.window.list() is the window server's on-screen list, front to back. It takes
 -- ~5 ms and, unlike Accessibility, can't hang on a busy app. (The click's own
 -- window-under-pointer fields are still 0 when this tap sees it.)
-local function skim_is_under(p)
+--
+-- WindowServer's own windows are skipped: besides the menu bar it briefly puts
+-- windows over apps (cursor, animations) that the click goes straight through.
+-- Hit-testing one of those used to leave the ⌘-click as is, so Skim made a snapshot.
+local function window_under(p)
   for _, w in ipairs(hs.window.list()) do
-    local b = w.kCGWindowBounds
-    if w.kCGWindowAlpha > 0 and p.x >= b.X and p.x < b.X + b.Width and p.y >= b.Y and p.y < b.Y + b.Height then
+    if w.kCGWindowAlpha > 0 and w.kCGWindowOwnerName ~= 'Window Server' and contains(w.kCGWindowBounds, p) then
       local app = hs.application.applicationForPID(w.kCGWindowOwnerPID)
-      return app ~= nil and app:bundleID() == SKIM
+      return app and app:bundleID(), w
     end
   end
-  return false
 end
+
+-- [[ TEMPORARY (2026-12-02): log ⌘/Ctrl-clicks on Skim to $TMPDIR/hammerspoon-skim-clicks.log ]]
+-- To find the clicks that still don't end in an inverse search. A second later
+-- each line gets "SNAPSHOT" if Skim opened a window, else the app then in front
+-- (kitty after a jump, but it may have been in front already). Remove this block,
+-- its call in on_click and the watchdog's log line once it's settled.
+
+local CLICK_LOG = (os.getenv('TMPDIR') or '/tmp/') .. 'hammerspoon-skim-clicks.log'
+
+local function log_line(s)
+  local fh = io.open(CLICK_LOG, 'a')
+  if fh then
+    fh:write(os.date('%Y-%m-%d %H:%M:%S '), s, '\n')
+    fh:close()
+  end
+end
+
+local function mods(f)
+  local t = {}
+  for _, k in ipairs({ 'ctrl', 'alt', 'shift', 'cmd', 'fn' }) do
+    if f[k] then
+      t[#t + 1] = k
+    end
+  end
+  return #t > 0 and table.concat(t, '+') or '-'
+end
+
+local function skim_windows(pid, p)
+  local n, over = 0, false
+  for _, w in ipairs(hs.window.list()) do
+    if w.kCGWindowOwnerPID == pid then
+      n = n + 1
+      over = over or (p ~= nil and contains(w.kCGWindowBounds, p))
+    end
+  end
+  return n, over
+end
+
+local function log_skim_click(c)
+  hs.timer.doAfter(0, function()
+    local skim = hs.application.get(SKIM)
+    if skim == nil then
+      return
+    end
+    local before, over = skim_windows(skim:pid(), c.p)
+    if not over then
+      return
+    end
+    local hit = c.hit
+        and string.format('%s layer=%s alpha=%.2f', c.hit.kCGWindowOwnerName, c.hit.kCGWindowLayer, c.hit.kCGWindowAlpha)
+      or 'none'
+    local line = string.format('%d,%d in=%s out=%s src=%s front=%s hit=[%s] remap=%s sync=%s %.1fms',
+      c.p.x, c.p.y, c.mods_in, c.mods_out, c.src, c.front, hit, c.remap, c.sync, c.ms)
+    hs.timer.doAfter(1, function()
+      local after = skim_windows(skim:pid())
+      local front = hs.application.frontmostApplication()
+      log_line(line .. ' -> ' .. (after > before and 'SNAPSHOT' or 'front=' .. (front and front:bundleID() or '?')))
+    end)
+  end)
+end
+-- [[ end TEMPORARY ]]
 
 local function on_click(e)
   local down = e:getType() == types.leftMouseDown
   local f = e:getFlags()
+  local under, hit, mods_in, t0
   if down then
-    remap_click = f.ctrl and not (f.cmd or f.alt or f.fn) and not terminal_is_frontmost()
+    mods_in, t0 = mods(f), hs.timer.absoluteTime()
+    if (f.ctrl or f.cmd) and not (f.alt or f.fn) then
+      under, hit = window_under(e:location())
+    end
+    remap_click = f.ctrl and not (f.cmd or f.alt or f.fn) and not terminals[under]
   end
   if remap_click and f.ctrl then
     e:rawFlags((e:rawFlags() & ~CTRL) | CMD)
     f = e:getFlags()
   end
   if down then
-    sync_click = f.cmd and not (f.shift or f.ctrl or f.alt or f.fn) and skim_is_under(e:location())
+    sync_click = f.cmd and not (f.shift or f.ctrl or f.alt or f.fn) and under == SKIM
   end
   if sync_click and f.cmd then
     e:rawFlags(e:rawFlags() | SHIFT)
+  end
+  if down and hit ~= nil then -- TEMPORARY
+    local front = hs.application.frontmostApplication()
+    log_skim_click({
+      p = e:location(), mods_in = mods_in, mods_out = mods(e:getFlags()), hit = hit,
+      src = e:getProperty(props.eventSourceUnixProcessID), front = front and front:bundleID() or '?',
+      remap = remap_click, sync = sync_click, ms = (hs.timer.absoluteTime() - t0) / 1e6,
+    })
   end
   return false
 end
@@ -298,6 +377,53 @@ hyper_keys = {
   )),
 }
 
+-- [[ Ctrl+Cmd+I in Skim → toggle Settings → Display → "Invert colors in Dark Mode" ]]
+-- Skim's AppleScript has that checkbox as the `inverted` property of its display
+-- preferences (one value for normal and full screen); open documents redraw at
+-- once. It only shows while macOS is in Dark Mode. ⌃⌘I is free in Skim and macOS.
+-- osascript runs as a task, so a busy Skim can't stall the event taps. The first
+-- press makes macOS ask whether Hammerspoon may control Skim; if that's denied,
+-- the error lands in the Hammerspoon console.
+-- Within one script a read right after a set still sees the old value, so this
+-- reads once and sets once.
+
+local TOGGLE_SKIM_INVERT = [[
+tell application id "net.sourceforge.skim-app.skim"
+  set p to preferences for normal mode
+  set inverted of p to not (inverted of p)
+end tell]]
+
+local function toggle_skim_invert()
+  local task
+  task = hs.task.new('/usr/bin/osascript', function(code, _, err)
+    launches[task] = nil
+    if code ~= 0 then
+      print('Skim invert toggle failed: ' .. err)
+    end
+  end, { '-e', TOGGLE_SKIM_INVERT })
+  launches[task] = true
+  task:start()
+end
+
+-- Enabled only while Skim is in front, so other apps keep ⌃⌘I.
+skim_invert_key = hs.hotkey.new({ 'ctrl', 'cmd' }, 'i', toggle_skim_invert)
+
+local function follow_front(app)
+  if app ~= nil and app:bundleID() == SKIM then
+    skim_invert_key:enable()
+  else
+    skim_invert_key:disable()
+  end
+end
+
+skim_watcher = hs.application.watcher.new(function(_, event, app)
+  if event == hs.application.watcher.activated then
+    follow_front(app)
+  end
+end)
+skim_watcher:start()
+follow_front(hs.application.frontmostApplication())
+
 -- Globals, so the taps aren't garbage-collected.
 taps = {
   hs.eventtap.new({ types.flagsChanged }, on_flags),
@@ -315,8 +441,9 @@ tap_watchdog = hs.timer.doEvery(5, function()
   if not hs.accessibilityState() then
     return
   end
-  for _, tap in ipairs(taps) do
+  for i, tap in ipairs(taps) do
     if not tap:isEnabled() then
+      log_line('tap ' .. i .. ' was off; restarted') -- TEMPORARY
       tap:stop():start()
     end
   end
