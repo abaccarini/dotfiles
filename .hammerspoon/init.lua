@@ -377,6 +377,41 @@ hyper_keys = {
   )),
 }
 
+-- [[ Cmd+Shift+H / L → move the focused window one Space left / right ]]
+-- macOS has no command for this, and hs.spaces.moveWindowToSpace stopped working
+-- in Sonoma 14.5. So it's done the manual way: hold the mouse down on the title
+-- bar, switch Spaces with Mission Control's "Move left/right a space" (Hyper+H / L
+-- in System Settings → Keyboard → Keyboard Shortcuts), and let go; the window comes
+-- along. The grab point is just right of the zoom button, so it lands on the title
+-- bar rather than a tab or toolbar button. Windows without one are left alone.
+-- If the window stays behind, lengthen the delays.
+
+local SPACE_KEYS = { left = 'h', right = 'l' }
+
+local function move_window_one_space(dir)
+  local win = hs.window.focusedWindow()
+  local zoom = win and win:zoomButtonRect()
+  if zoom == nil then
+    return
+  end
+  local grab = hs.geometry.point(zoom.x + zoom.w + 5, zoom.y + zoom.h / 2)
+  local back = hs.mouse.absolutePosition()
+  hs.mouse.absolutePosition(grab)
+  hs.eventtap.event.newMouseEvent(types.leftMouseDown, grab):post()
+  hs.timer.doAfter(0.05, function()
+    hs.eventtap.keyStroke(HYPER, SPACE_KEYS[dir], 0)
+    hs.timer.doAfter(0.3, function()
+      hs.eventtap.event.newMouseEvent(types.leftMouseUp, grab):post()
+      hs.mouse.absolutePosition(back)
+    end)
+  end)
+end
+
+space_keys = {
+  hs.hotkey.bind({ 'cmd', 'shift' }, 'h', function() move_window_one_space('left') end),
+  hs.hotkey.bind({ 'cmd', 'shift' }, 'l', function() move_window_one_space('right') end),
+}
+
 -- [[ Ctrl+Cmd+I in Skim → toggle Settings → Display → "Invert colors in Dark Mode" ]]
 -- Skim's AppleScript has that checkbox as the `inverted` property of its display
 -- preferences (one value for normal and full screen); open documents redraw at
