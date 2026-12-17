@@ -3,21 +3,14 @@ return {
   -- enabled = false,
   ft = {
     'markdown',
+    'quarto', -- .qmd files: Quarto markdown
     'text',
     'typst',
     'plaintex',
     'norg',
   },
 
-  -- dependencies = { 'altermo/ultimate-autopair.nvim' }, -- forcing ult-autopairs to be loaded BEFORE autolist, so we can delete the insert mode binding
-  config = function()
-    -- vim.api.nvim_create_autocmd('FileType', {
-    --   pattern = 'markdown',
-    --   callback = function()
-    --     vim.keymap.del('i', '<CR>') -- This is necessary because it conflicts with ultimate-autopairs
-    --   end,
-    -- })
-
+  config = function(plugin)
     require('autolist').setup {
       -- colon = { -- if a line ends in a colon
       --   indent = false, -- if in list and line ends in `:` then create list
@@ -25,6 +18,13 @@ return {
       --   -- preferred = "-", -- what the new list starts with (can be `1.` etc)
       -- },
       lists = {
+        -- autolist ships no lists for quarto; use the same ones as its markdown default
+        quarto = {
+          '[-+*]', -- unordered: - + *
+          '%d+[.)]', -- 1. 2. 3.
+          '%a[.)]', -- a) b) c)
+          '%u+[.)]', -- I. II. III.
+        },
         typst = {
           '[-+*]', -- unordered: - + *
           '%+', -- typst numbered: +
@@ -33,12 +33,32 @@ return {
       },
     }
 
-    vim.keymap.set('i', '<CR>', '<CR><cmd>AutolistNewBullet<cr>', { buffer = true })
+    local function list_return()
+      -- Autopairs loads on InsertEnter and returns encoded keys. Only continue
+      -- lists on a plain newline, not when splitting a pair or accepting a popup.
+      local npairs = package.loaded['nvim-autopairs']
+      local keys = npairs and npairs.completion_confirm() or '\r'
+      if keys == '\r' and vim.fn.pumvisible() == 0 then
+        return vim.keycode '<CR><Cmd>AutolistNewBullet<CR>'
+      end
+      return keys
+    end
+
+    -- lazy.nvim replays FileType for the first buffer. Map every matching
+    -- buffer locally so the global Autopairs mapping can load in either order.
+    vim.api.nvim_create_autocmd('FileType', {
+      group = vim.api.nvim_create_augroup('AutolistReturn', { clear = true }),
+      pattern = plugin.ft,
+      callback = function(event)
+        vim.keymap.set('i', '<CR>', list_return, { buffer = event.buf, expr = true, replace_keycodes = false, desc = 'Continue list or split pair' })
+        local b = vim.b[event.buf]
+        b.undo_ftplugin = (b.undo_ftplugin or '') .. '\nsilent! iunmap <buffer> <CR>'
+      end,
+    })
 
     vim.keymap.set('i', '<tab>', '<cmd>AutolistTab<cr>')
     vim.keymap.set('i', '<s-tab>', '<cmd>AutolistShiftTab<cr>')
     -- vim.keymap.set("i", "<c-t>", "<c-t><cmd>AutolistRecalculate<cr>") -- an example of using <c-t> to indent
-    vim.keymap.set('i', '<CR>', '<CR><cmd>AutolistNewBullet<cr>')
 
     vim.keymap.set('n', 'o', 'o<cmd>AutolistNewBullet<cr>')
     vim.keymap.set('n', 'O', 'O<cmd>AutolistNewBulletBefore<cr>')
