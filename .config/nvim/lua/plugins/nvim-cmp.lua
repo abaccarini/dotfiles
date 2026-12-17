@@ -300,6 +300,18 @@ return { -- Autocompletion
       },
     })
 
+    -- Quarto: citations and labels from lua/quarto_refs.lua, all of them (no 12-item cap), as
+    -- VimTeX gives them in tex.  Snippets and paths only where those do not apply, so that after
+    -- `[@` the first item is a key, not friendly-snippets' `@wrap`.
+    cmp.setup.filetype({ 'quarto' }, {
+      sources = cmp.config.sources({
+        { name = 'nvim_lsp' },
+      }, {
+        { name = 'luasnip' },
+        { name = 'path', option = { trailing_slash = true } },
+      }),
+    })
+
     cmp.setup.filetype({ 'typst' }, {
       sources = cmp.config.sources {
         { name = 'luasnip' },
