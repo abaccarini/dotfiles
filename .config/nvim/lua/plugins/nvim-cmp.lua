@@ -90,6 +90,8 @@ return { -- Autocompletion
     },
   },
   config = function()
+    -- Markdown files get the Quarto snippets (snippets/quarto/) too.
+    require('luasnip').filetype_extend('markdown', { 'quarto' })
     require('luasnip.loaders.from_lua').lazy_load { paths = '~/.config/nvim/lua/plugins/snippets/' }
     -- require('luasnip.loaders.from_snipmate').lazy_load { paths = '~/.config/nvim/lua/plugins/snipmate/' }
     require('luasnip.loaders.from_vscode').lazy_load {
