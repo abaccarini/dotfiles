@@ -67,6 +67,7 @@ return { -- Autoformat
       tex = { 'latexindent' },
       bib = { 'bibtex-tidy' },
       markdown = { 'markdownlint' },
+      quarto = { 'panache' },
       javascript = { 'prettier' },
       html = { 'prettier' },
       -- toml = { 'tombi' },

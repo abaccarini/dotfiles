@@ -56,7 +56,7 @@ vim.opt.foldenable = false -- open by default, fold manually
 
 local my_augroup = vim.api.nvim_create_augroup('mygroup', { clear = true })
 vim.api.nvim_create_autocmd('FileType', {
-  pattern = { 'tex', 'markdown', 'typst' },
+  pattern = { 'tex', 'markdown', 'typst',  'quarto' },
   command = 'setlocal spell spelllang=en_us | set spellcapcheck=',
   group = my_augroup,
 })
@@ -728,6 +728,7 @@ require('lazy').setup({
         'bash-language-server',
         'bibtex-tidy',
         'markdownlint',
+        'panache',
       })
       require('mason-tool-installer').setup { ensure_installed = ensure_installed }
       for server_name, config in pairs(servers) do
