@@ -180,17 +180,25 @@ function gwt {
 bindkey '^H' backward-kill-word
 
 # export CLAUDE_CODE_EFFORT_LEVEL=max
-# While claude runs, set kitty user var in_claude so kitty.conf can remap keys
-# just for Claude Code (Ctrl+Delete -> Alt+D).
+# While claude/agent run, set kitty user vars so kitty.conf can remap keys
+# just for those TUIs (Claude: Ctrl+Delete -> Alt+D; Agent: Ctrl+Delete -> Alt+Backspace).
 if [[ $TERM == xterm-kitty ]]; then
     autoload -Uz add-zsh-hook
-    _kitty_claude_start() {
+    _kitty_tui_start() {
         local -a words=(${(z)3})
-        [[ $words[1] == claude || $words[1] == */claude ]] && printf '\e]1337;SetUserVar=in_claude=MQ==\a'
+        case $words[1] in
+            claude|*/claude)
+                printf '\e]1337;SetUserVar=in_claude=MQ==\a' ;;
+            agent|cursor-agent|*/agent|*/cursor-agent)
+                printf '\e]1337;SetUserVar=in_agent=MQ==\a' ;;
+        esac
     }
-    _kitty_claude_end() { printf '\e]1337;SetUserVar=in_claude\a' }
-    add-zsh-hook preexec _kitty_claude_start
-    add-zsh-hook precmd _kitty_claude_end
+    _kitty_tui_end() {
+        printf '\e]1337;SetUserVar=in_claude\a'
+        printf '\e]1337;SetUserVar=in_agent\a'
+    }
+    add-zsh-hook preexec _kitty_tui_start
+    add-zsh-hook precmd _kitty_tui_end
 fi
 export FZF_DEFAULT_OPTS="--extended"
 export VISUAL=nvim
