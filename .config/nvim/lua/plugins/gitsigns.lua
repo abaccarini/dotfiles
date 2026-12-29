@@ -48,7 +48,6 @@ return {
 
         map('n', '<leader>gS', gitsigns.stage_buffer, { desc = 'Stage buffer' })
         map('n', '<leader>gR', gitsigns.reset_buffer, { desc = 'Reset buffer' })
-        map('n', '<leader>gb', gitsigns.blame_line, { desc = 'Blame line' })
         map('n', '<leader>gd', gitsigns.diffthis, { desc = 'Diff index' })
         map('n', '<leader>gD', function()
           gitsigns.diffthis '@'

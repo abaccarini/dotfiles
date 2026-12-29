@@ -60,6 +60,8 @@ return {
     vim.keymap.set('n', '<leader>sD', fzf.diagnostics_document, { desc = 'Diagnostics' })
     vim.keymap.set('n', '<leader>sk', fzf.keymaps, { desc = 'Keymaps' })
     vim.keymap.set('n', '<leader>sh', fzf.helptags, { desc = 'Help' })
+    vim.keymap.set('n', '<leader>gb', fzf.git_branches, { desc = 'Branches' })
+    vim.keymap.set('n', '<leader>gw', fzf.git_worktrees, { desc = 'Worktrees' })
 
     -- vim.keymap.set('n', '<leader>s/', '<cmd>FzfLua live_grep<CR>', { desc = 'Search [/] in Open Files' })
 
