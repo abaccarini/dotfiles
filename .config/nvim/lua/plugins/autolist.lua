@@ -33,6 +33,20 @@ return {
       },
     }
 
+    -- autolist reads the global tabstop once, at setup. Look the indent up per
+    -- buffer instead, so it matches >> and <C-t> (vim-sleuth sets shiftwidth).
+    local config = require 'autolist.config'
+    config.tab, config.tabstop = nil, nil
+    setmetatable(config, {
+      __index = function(_, key)
+        if key == 'tab' then
+          return vim.bo.expandtab and (' '):rep(vim.fn.shiftwidth()) or '\t'
+        elseif key == 'tabstop' then
+          return vim.bo.expandtab and vim.fn.shiftwidth() or 1
+        end
+      end,
+    })
+
     local function list_return()
       -- Autopairs loads on InsertEnter and returns encoded keys. Only continue
       -- lists on a plain newline, not when splitting a pair or accepting a popup.
