@@ -175,6 +175,29 @@ function gwt {
   fi
 }
 
+# `git switch <branch>` / `git checkout <branch>`: when another worktree already
+# has the branch, cd into that worktree (same subfolder if it exists) instead of failing.
+function git {
+  if [[ -o interactive && ( $1 == switch || $1 == checkout ) && $# -eq 2 && $2 != -* ]]; then
+    local here wt prefix
+    here=$(command git rev-parse --show-toplevel 2>/dev/null)
+    wt=$(command git worktree list --porcelain 2>/dev/null | awk -v ref="refs/heads/$2" '
+      /^worktree / { path = substr($0, 10) }
+      $0 == "branch " ref { print path; exit }')
+    if [[ -n $wt && $wt != $here ]]; then
+      if [[ -d $wt ]]; then
+        prefix=$(command git rev-parse --show-prefix 2>/dev/null)
+        print -r -- "$2 is checked out in $wt: going there"
+        [[ -n $prefix && -d $wt/$prefix ]] && cd "$wt/$prefix" || cd "$wt"
+        return
+      fi
+      # That worktree's folder was deleted; drop its stale entry so the branch is free.
+      command git worktree prune
+    fi
+  fi
+  command git "$@"
+}
+
 # Ctrl+Delete deletes the previous word. kitty sends it as ^H (the same as
 # Ctrl+H), which zsh's emacs keymap treats as a plain backspace.
 bindkey '^H' backward-kill-word
