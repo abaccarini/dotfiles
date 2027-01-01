@@ -1,7 +1,17 @@
 # pyright: reportMissingImports=false
+import os
+import re
+from contextlib import suppress
 from datetime import datetime
 from kitty.boss import get_boss
-from kitty.fast_data_types import Screen, add_timer, get_options
+from kitty.child import cmdline_of_pid, cwd_of_process
+from kitty.fast_data_types import (
+    Screen,
+    add_timer,
+    get_options,
+    truncate_point_for_length,
+    wcswidth,
+)
 from kitty.utils import color_as_int
 from kitty.tab_bar import (
     DrawData,
@@ -9,6 +19,7 @@ from kitty.tab_bar import (
     Formatter,
     TabBarData,
     TabAccessor,
+    apply_title_template,
     as_rgb,
     draw_attributed_string,
     draw_title,
@@ -20,6 +31,7 @@ icon_bg = as_rgb(color_as_int(opts.color8))
 bat_text_color = as_rgb(color_as_int(opts.color15))
 clock_color = as_rgb(color_as_int(opts.color8))
 date_color = as_rgb(color_as_int(opts.color8))
+background_icon_color = as_rgb(color_as_int(opts.color8))  # easier to see than the names
 # SEPARATOR_SYMBOL, SOFT_SEPARATOR_SYMBOL = ("", "")
 SEPARATOR_SYMBOL, SOFT_SEPARATOR_SYMBOL = ("", "")
 # SEPARATOR_SYMBOL, SOFT_SEPARATOR_SYMBOL = ("|", "|")
@@ -63,6 +75,38 @@ MIXES = (0xA4BEFB, 0xA0FA83, 0xDE86E0, 0x6DF1BC, 0xFF678D, 0xF8D97C, 0xFF8660)
 CLAUDE_COLORS = ACCENTS + MIXES
 slash_colors: dict[int, int] = {}  # window id -> color picked with /color
 claude_colors: dict[int, int] = {}  # window id -> color, in the OS window being drawn
+
+# Each tab starts with an icon for what its focused split is running. Programs that aren't
+# listed get the shell's. .zshrc sets in_claude and in_agent while those run.
+SHELL_ICON = ""
+# The Claude logo, from the font in claude-logo. The characters after it are the frames of its
+# animation, in which each arm of the logo grows and shrinks at its own rate.
+CLAUDE_LOGO = "\U000fc000"
+CLAUDE_FRAMES = [chr(ord(CLAUDE_LOGO) + i) for i in range(1, 81)]
+SESSION_ICONS = {"in_claude": CLAUDE_LOGO, "in_agent": "󰚩"}
+PROGRAM_ICONS = {
+    "nvim": "",
+    "vim": "",
+    "git": "",
+    "python": "",
+    "ssh": "",
+}
+# Folder names longer than this become their initials: Some-Long-Project is SLP
+LONGEST_FOLDER = 16
+# Names to show instead, for folders whose initials say too little
+FOLDER_NAMES: dict[str, str] = {
+    # "some-long-project": "project",
+}
+labels: dict[int, tuple[str, str]] = {}  # tab id -> icon and name, in the OS window being drawn
+# The folder that all of them are in. It's shown once by the clock then, not in every tab.
+shared_folder = ""
+FOLDER_ICON = ""
+# Programs such as Claude Code report a status, and kitty's symbol for it replaces the icon.
+# The Claude logo stays while Claude is working, but moves.
+WORKING = ""
+FRAME_TIME = 0.12
+frame = 0
+frame_timer = None
 
 
 def _prompt_line_color(screen: Screen) -> int:
@@ -132,6 +176,92 @@ def _with_claude_color(tab: TabBarData, index: int) -> TabBarData:
     return tab._replace(active_fg=color, inactive_fg=color)
 
 
+def _running_program(window) -> tuple[str, str]:
+    """The program started in a split, and the folder it's in."""
+    # Not window.get_exe_of_child: that can return a helper which the program has started.
+    with suppress(Exception):  # It may have just exited, or belong to another user.
+        pid = os.tcgetpgrp(window.child.child_fd)
+        return cmdline_of_pid(pid)[0], cwd_of_process(pid)
+    return "", window.get_cwd_of_child() or ""
+
+
+def _folder_name(path: str) -> str:
+    name = "~" if path == os.path.expanduser("~") else os.path.basename(path) or path
+    if name in FOLDER_NAMES or len(name) <= LONGEST_FOLDER:
+        return FOLDER_NAMES.get(name, name)
+    words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+", name)
+    if len(words) > 2:
+        return "".join(word[0] for word in words)
+    return name[: LONGEST_FOLDER - 1] + "…"
+
+
+def _program_icon(command: str) -> str:
+    program = os.path.basename(command).lower().rstrip("0123456789.")  # python3.15
+    return PROGRAM_ICONS.get(program, SHELL_ICON)
+
+
+def _icon_and_name(kitty_tab, program: str, path: str) -> tuple[str, str]:
+    """What the tab's focused split is running, and a name for the tab."""
+    window = kitty_tab.active_window
+    folder = _folder_name(path)
+    name = window.title
+    session = next((v for v in SESSION_ICONS if v in window.user_vars), "")
+    if session:
+        icon, program = SESSION_ICONS[session], session.removeprefix("in_")
+        if name in ("Claude Code", window.last_cmd_cmdline):  # the session has no title yet
+            name = ""
+        elif not (shared_folder or re.match(re.escape(folder) + r"\b", name, re.IGNORECASE)):
+            name = f"{folder}: {name}"
+    else:  # the title is the folder's path at a prompt, and the typed command while one runs
+        icon = _program_icon(program)
+        command, _, arguments = name.partition(" ")
+        if icon != SHELL_ICON and _program_icon(command) == icon:  # the icon says it already
+            name = arguments
+        name = name.rsplit("/", 1)[-1]
+        if name in (folder, os.path.basename(path)):
+            name = ""
+    if not name:
+        name = os.path.basename(program).lstrip("-").lower() if shared_folder else folder
+    return icon, kitty_tab.name or name or window.title
+
+
+def _with_label(tab: TabBarData, index: int) -> tuple[str, TabBarData]:
+    global labels, shared_folder, frame_timer
+    kitty_tab = get_boss().tab_for_id(tab.tab_id)
+    if index == 1 and kitty_tab is not None:
+        tabs = [t for t in kitty_tab.tab_manager_ref() if t.active_window]
+        running = [_running_program(t.active_window) for t in tabs]
+        folders = {path for _, path in running if path}
+        shared_folder = _folder_name(folders.pop()) if len(folders) == 1 else ""
+        labels = {t.id: _icon_and_name(t, *r) for t, r in zip(tabs, running)}
+    icon, name = labels.get(tab.tab_id, ("", tab.title))
+    status = TabAccessor(tab.tab_id).program_status[:1]
+    if status == WORKING and icon == CLAUDE_LOGO:
+        status = CLAUDE_FRAMES[frame % len(CLAUDE_FRAMES)]
+        if frame_timer is None:
+            frame_timer = add_timer(_draw_next_frame, FRAME_TIME, False)
+    return status or icon, tab._replace(title=name)
+
+
+def _draw_next_frame(_):
+    global frame, frame_timer
+    frame += 1
+    frame_timer = None
+    for tab_manager in get_boss().all_tab_managers:
+        if any(TabAccessor(t.id).program_status.startswith(WORKING) for t in tab_manager):
+            tab_manager.mark_tab_bar_dirty()
+
+
+def _shorten(draw_data: DrawData, tab: TabBarData, index: int, room: int) -> TabBarData:
+    """Cut the end off a title that doesn't fit, which leaves the folder before it."""
+    around = apply_title_template(draw_data, tab._replace(title=""), index)
+    room = max(1, room - wcswidth(around))
+    if wcswidth(tab.title) <= room:
+        return tab
+    end = truncate_point_for_length(tab.title, room - 1)
+    return tab._replace(title=tab.title[:end].rstrip(" :") + "…")
+
+
 def _draw_icon(screen: Screen, index: int) -> int:
     if index != 1:
         return 0
@@ -148,6 +278,7 @@ def _draw_left_status(
     draw_data: DrawData,
     screen: Screen,
     tab: TabBarData,
+    icon: str,
     before: int,
     max_title_length: int,
     index: int,
@@ -167,9 +298,16 @@ def _draw_left_status(
         needs_soft_separator = False
     # if screen.cursor.x <= len(ICON):
     #     screen.cursor.x = len(ICON)
+    if icon:
+        if not tab.is_active and tab.inactive_fg is None:
+            screen.cursor.fg = background_icon_color
+        screen.draw(f" {icon} ")  # kitty draws icons up to two cells wide
+        screen.cursor.fg = tab_fg
     screen.draw(" ")
     screen.cursor.bg = tab_bg
-    draw_title(draw_data, screen, tab, index)
+    after = len(" " + SEPARATOR_SYMBOL) + right_share
+    room = before + max_title_length - after - screen.cursor.x
+    draw_title(draw_data, screen, _shorten(draw_data, tab, index, room), index)
     if not needs_soft_separator:
         screen.draw(" ")
         screen.cursor.fg = tab_bg
@@ -247,6 +385,7 @@ def _redraw_tab_bar(_):
 
 timer_id = None
 right_status_length = -1
+right_share = 0  # what each tab gives up for it, so the last one doesn't pay for it all
 
 
 def draw_tab(
@@ -261,31 +400,41 @@ def draw_tab(
 ) -> int:
     global timer_id
     global right_status_length
+    global right_share
     if timer_id is None:
         timer_id = add_timer(_redraw_tab_bar, REFRESH_TIME, True)
+    tab = _with_claude_color(tab, index)
+    icon, tab = _with_label(tab, index)
     clock = datetime.now().strftime(" %-I:%M%p").lower()  # macOS has no %P
     # date = datetime.now().strftime(" %d.%m.%Y")
     # cells = get_battery_cells()
     cells = []
+    if shared_folder:
+        cells.append((clock_color, f" {FOLDER_ICON}  {shared_folder} "))
     cells.append((clock_color, clock))
     # cells.append((date_color, date))
     right_status_length = RIGHT_MARGIN
     for cell in cells:
-        right_status_length += len(str(cell[1]))
+        right_status_length += wcswidth(str(cell[1]))
+    tabs = max(1, len(labels))
+    right_share = (right_status_length + tabs - index) // tabs  # adds up to the whole width
 
-    tab = _with_claude_color(tab, index)
     screen.cursor.fg = as_rgb(draw_data.tab_fg(tab))
     _draw_icon(screen, index)
     _draw_left_status(
         draw_data,
         screen,
         tab,
+        icon,
         before,
         max_title_length,
         index,
         is_last,
         extra_data,
     )
+    if extra_data.for_layout:  # kitty is only asking how wide the tab would like to be
+        screen.cursor.x += right_share
+        return screen.cursor.x
     _draw_right_status(
         screen,
         is_last,
