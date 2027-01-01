@@ -263,7 +263,7 @@ def draw_tab(
     global right_status_length
     if timer_id is None:
         timer_id = add_timer(_redraw_tab_bar, REFRESH_TIME, True)
-    clock = datetime.now().strftime(" %-I:%M%P")
+    clock = datetime.now().strftime(" %-I:%M%p").lower()  # macOS has no %P
     # date = datetime.now().strftime(" %d.%m.%Y")
     # cells = get_battery_cells()
     cells = []
