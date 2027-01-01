@@ -167,6 +167,8 @@ alias bib='nvim ~/Dropbox/bib/refs.bib'
 # fpath=( ~/.zsh_functions "${fpath[@]}" )
 # autoload -Uz $fpath[1]/*(.:t)
 
+# Pick a worktree and cd into it. oh-my-zsh's own gwt alias would win over this.
+unalias gwt 2>/dev/null
 function gwt {
   local target
   target=$(git worktree list | fzf --height 40% --reverse | awk '{print $1}')
