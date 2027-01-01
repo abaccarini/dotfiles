@@ -2,7 +2,6 @@
 import os
 import re
 from contextlib import suppress
-from datetime import datetime
 from kitty.boss import get_boss
 from kitty.child import cmdline_of_pid, cwd_of_process
 from kitty.fast_data_types import (
@@ -29,14 +28,13 @@ opts = get_options()
 icon_fg = as_rgb(0x000000)  # not opts.color16: it's None unless kitty.conf sets it
 icon_bg = as_rgb(color_as_int(opts.color8))
 bat_text_color = as_rgb(color_as_int(opts.color15))
-clock_color = as_rgb(color_as_int(opts.color8))
-date_color = as_rgb(color_as_int(opts.color8))
+folder_color = as_rgb(color_as_int(opts.color8))
 background_icon_color = as_rgb(color_as_int(opts.color8))  # easier to see than the names
 # SEPARATOR_SYMBOL, SOFT_SEPARATOR_SYMBOL = ("", "")
 SEPARATOR_SYMBOL, SOFT_SEPARATOR_SYMBOL = ("", "")
 # SEPARATOR_SYMBOL, SOFT_SEPARATOR_SYMBOL = ("|", "|")
 RIGHT_MARGIN = 1
-REFRESH_TIME = 1
+REFRESH_TIME = 1  # so that a tab follows /color, which kitty isn't told about
 ICON = "  "
 UNPLUGGED_ICONS = {
     10: "",
@@ -98,7 +96,7 @@ FOLDER_NAMES: dict[str, str] = {
     # "some-long-project": "project",
 }
 labels: dict[int, tuple[str, str]] = {}  # tab id -> icon and name, in the OS window being drawn
-# The folder that all of them are in. It's shown once by the clock then, not in every tab.
+# The folder that all of them are in. It's shown once at the right end then, not in every tab.
 shared_folder = ""
 FOLDER_ICON = ""
 # Programs such as Claude Code report a status, and kitty's symbol for it replaces the icon.
@@ -330,7 +328,7 @@ def _draw_left_status(
 
 
 def _draw_right_status(screen: Screen, is_last: bool, cells: list) -> int:
-    if not is_last:
+    if not is_last or not cells:
         return 0
     draw_attributed_string(Formatter.reset, screen)
     screen.cursor.x = screen.columns - right_status_length
@@ -405,15 +403,11 @@ def draw_tab(
         timer_id = add_timer(_redraw_tab_bar, REFRESH_TIME, True)
     tab = _with_claude_color(tab, index)
     icon, tab = _with_label(tab, index)
-    clock = datetime.now().strftime(" %-I:%M%p").lower()  # macOS has no %P
-    # date = datetime.now().strftime(" %d.%m.%Y")
     # cells = get_battery_cells()
     cells = []
     if shared_folder:
-        cells.append((clock_color, f" {FOLDER_ICON}  {shared_folder} "))
-    cells.append((clock_color, clock))
-    # cells.append((date_color, date))
-    right_status_length = RIGHT_MARGIN
+        cells.append((folder_color, f" {FOLDER_ICON}  {shared_folder}"))
+    right_status_length = RIGHT_MARGIN if cells else 0
     for cell in cells:
         right_status_length += wcswidth(str(cell[1]))
     tabs = max(1, len(labels))
