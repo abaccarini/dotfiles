@@ -17,7 +17,7 @@ warn() {
 # Each entry is a path under both $HOME and the repo, or <path in $HOME>=<path in repo>.
 links=(.zshrc .gitconfig .tmux.conf
   .config/nvim .config/kitty .config/lazygit .config/fd .config/lsd
-  .config/latexindent .config/zathura .config/helix)
+  .config/latexindent .config/zathura .config/helix .claude/themes)
 if [[ $(uname -s) == Darwin ]]; then
   # latexindent only looks in ~/Library/Preferences on macOS.
   # Karabiner rewrites karabiner.json in place, so its whole directory is linked, never the file.

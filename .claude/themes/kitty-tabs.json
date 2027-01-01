@@ -1,0 +1,15 @@
+{
+  "name": "Dark mode (kitty tab colors)",
+  "base": "dark",
+  "overrides": {
+    "promptBorder": "ansi256(141)",
+    "red_FOR_SUBAGENTS_ONLY": "#ff5555",
+    "blue_FOR_SUBAGENTS_ONLY": "#a4befb",
+    "green_FOR_SUBAGENTS_ONLY": "#50fa7b",
+    "yellow_FOR_SUBAGENTS_ONLY": "#f1fa8c",
+    "purple_FOR_SUBAGENTS_ONLY": "#bd93f9",
+    "orange_FOR_SUBAGENTS_ONLY": "#ffb86c",
+    "pink_FOR_SUBAGENTS_ONLY": "#ff79c6",
+    "cyan_FOR_SUBAGENTS_ONLY": "#8be9fd"
+  }
+}

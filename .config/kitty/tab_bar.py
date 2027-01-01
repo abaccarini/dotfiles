@@ -51,6 +51,85 @@ PLUGGED_COLORS = {
     99: as_rgb(color_as_int(opts.color6)),
     100: as_rgb(color_as_int(opts.color2)),
 }
+# The Claude Code sessions in an OS window each get their own color, for the prompt and the
+# tab's text alike. ~/.claude/themes/kitty-tabs.json draws the lines around the prompt in
+# palette color 141, which is set here separately for every kitty window. /color draws them
+# in a fixed color instead, and the tab follows. .zshrc sets in_claude while claude runs.
+PROMPT_COLOR = 141
+# Dracula's purple, green, orange, cyan, pink, yellow and red
+ACCENTS = (0xBD93F9, 0x50FA7B, 0xFFB86C, 0x8BE9FD, 0xFF79C6, 0xF1FA8C, 0xFF5555)
+# Mixes of two of those, for an OS window with more than seven sessions
+MIXES = (0xA4BEFB, 0xA0FA83, 0xDE86E0, 0x6DF1BC, 0xFF678D, 0xF8D97C, 0xFF8660)
+CLAUDE_COLORS = ACCENTS + MIXES
+slash_colors: dict[int, int] = {}  # window id -> color picked with /color
+claude_colors: dict[int, int] = {}  # window id -> color, in the OS window being drawn
+
+
+def _prompt_line_color(screen: Screen) -> int:
+    """The color of the line above Claude Code's prompt, 0 while a dialog hides it."""
+    line_below = False
+    for y in range(screen.lines - 1, 0, -1):
+        row = str(screen.line(y))
+        if row.startswith("──"):
+            line_below = True
+        elif line_below and row.startswith("❯"):
+            above = screen.line(y - 1)
+            if str(above).startswith("──"):
+                return above.cursor_from(0).fg
+    return 0
+
+
+def _palette_color(window) -> int:
+    color = window.screen.color_profile.as_color(PROMPT_COLOR << 8 | 1)
+    return color_as_int(color)
+
+
+def _color_claude_sessions(tab_manager) -> dict[int, int]:
+    """Give the sessions in this OS window different colors: window id -> color."""
+    sessions = []
+    for window in (w for tab in tab_manager for w in tab):
+        if "in_claude" not in window.user_vars:
+            slash_colors.pop(window.id, None)
+            if _palette_color(window) in CLAUDE_COLORS:
+                window.screen.color_profile.reset_color(PROMPT_COLOR)
+            continue
+        sessions.append(window)
+        line = _prompt_line_color(window.screen)
+        rgb = (line >> 8).to_bytes(3, "big")
+        if line & 0xFF == 2 and len(set(rgb)) > 1:  # not gray, Claude's default
+            slash_colors[window.id] = line >> 8
+        elif line:
+            slash_colors.pop(window.id, None)
+
+    colors = {w.id: slash_colors[w.id] for w in sessions if w.id in slash_colors}
+    for window in sessions:  # Sessions keep their color unless it became a repeat.
+        color = _palette_color(window)
+        if window.id not in colors and color in CLAUDE_COLORS:
+            if color not in colors.values():
+                colors[window.id] = color
+    for window in sessions:
+        if window.id not in colors:
+            in_use = list(colors.values())
+            color = min(CLAUDE_COLORS, key=in_use.count)
+            window.screen.color_profile.set_color(PROMPT_COLOR, color)
+            window.refresh()
+            colors[window.id] = color
+    return colors
+
+
+def _with_claude_color(tab: TabBarData, index: int) -> TabBarData:
+    global claude_colors
+    kitty_tab = get_boss().tab_for_id(tab.tab_id)
+    if kitty_tab is None:
+        return tab
+    if index == 1:
+        claude_colors = _color_claude_sessions(kitty_tab.tab_manager_ref())
+    # With splits, the focused session's color, as the title is the focused one's too.
+    windows = sorted(kitty_tab, key=lambda w: w is not kitty_tab.active_window)
+    color = next((claude_colors[w.id] for w in windows if w.id in claude_colors), None)
+    if color is None:
+        return tab
+    return tab._replace(active_fg=color, inactive_fg=color)
 
 
 def _draw_icon(screen: Screen, index: int) -> int:
@@ -194,6 +273,8 @@ def draw_tab(
     for cell in cells:
         right_status_length += len(str(cell[1]))
 
+    tab = _with_claude_color(tab, index)
+    screen.cursor.fg = as_rgb(draw_data.tab_fg(tab))
     _draw_icon(screen, index)
     _draw_left_status(
         draw_data,
