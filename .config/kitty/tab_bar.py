@@ -15,7 +15,7 @@ from kitty.tab_bar import (
 )
 
 opts = get_options()
-icon_fg = as_rgb(color_as_int(opts.color16))
+icon_fg = as_rgb(0x000000)  # not opts.color16: it's None unless kitty.conf sets it
 icon_bg = as_rgb(color_as_int(opts.color8))
 bat_text_color = as_rgb(color_as_int(opts.color15))
 clock_color = as_rgb(color_as_int(opts.color8))
