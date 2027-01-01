@@ -1,9 +1,12 @@
-"""Makes claude-logo.ttf: the Claude logo, followed by the frames of its animation.
+"""Makes the font with the Claude logo and the frames of its animation.
 
-In the animation each arm of the logo grows and shrinks at its own rate. To change it, edit the
-values below and run this with a Python that has fontTools, then restart kitty:
+In the animation one arm after another shoots out, clockwise, and then slowly shrinks back. To
+change it, edit the values below, run this with a Python that has fontTools, and reload kitty's
+config twice:
 
     python3 make.py
+
+Each run gives the font the next number, as kitty keeps using a font that it has loaded.
 """
 
 import math
@@ -15,15 +18,11 @@ from fontTools.ttLib import TTFont
 
 SOURCE = "/Applications/kitty.app/Contents/Resources/kitty/fonts/SymbolsNerdFontMono-Regular.ttf"
 LOGO = 0xEC82
-OUTPUT = Path(__file__).resolve().with_name("claude-logo.ttf")
 # The first character is the logo, and the frames follow it. load.py and tab_bar.py rely on this.
 FIRST = 0xFC000
-FRAMES = 80
-SHORTEST = 0.4  # of an arm's full length
-# How often each arm grows and shrinks while the frames play once, and where in that it starts.
-# Arms with the same rate start a third apart, so the logo as a whole keeps its size.
-ARMS = [(4, 0), (5, 2), (3, 1), (4, 2), (5, 1), (2, 1)]
-ARMS += [(3, 2), (5, 0), (2, 2), (4, 1), (3, 0), (2, 0)]
+FRAMES = 24
+SHORTEST = 0.2  # of an arm's full length
+GROW = 0.13  # of the time for one round. In the rest of it an arm shrinks.
 TIP = 90  # the length of an arm's round end, which keeps its shape
 
 
@@ -33,14 +32,12 @@ def main() -> None:
     points = [(float(x), float(y)) for x, y in logo.coordinates]
     center = _center(points)
     arms = _arms(points, center)
-    assert len(arms) == len(ARMS), f"the logo has {len(arms)} arms"
 
     glyphs = [_glyph(points, logo.flags, points)]
     for frame in range(FRAMES):
         moved = list(points)
-        for (rate, start), arm in zip(ARMS, arms):
-            turn = rate * frame / FRAMES + start / 3
-            length = 1 - (1 - SHORTEST) * (1 - math.cos(2 * math.pi * turn)) / 2
+        for k, arm in enumerate(arms):
+            length = _length(frame / FRAMES - k / len(arms))
             for i, x, y, along, base, full in arm:
                 tip = base + full - TIP
                 if along > tip:
@@ -50,6 +47,17 @@ def main() -> None:
                 moved[i] = (points[i][0] + x * shift, points[i][1] + y * shift)
         glyphs.append(_glyph(moved, logo.flags, points))
     _save(glyphs, source["head"].unitsPerEm)
+
+
+def _length(time):
+    """How long an arm is, given the part of a round since it was at its longest."""
+    time %= 1
+    if time <= 1 - GROW:
+        out = 1 - time / (1 - GROW)
+    else:
+        out = (time - 1 + GROW) / GROW
+        out = out * out * (3 - 2 * out)
+    return SHORTEST + (1 - SHORTEST) * out
 
 
 def _center(points):
@@ -64,7 +72,8 @@ def _center(points):
 
 
 def _arms(points, center):
-    """For each arm the points to move: index, direction, distance along it, and the arm's ends."""
+    """The arms, clockwise. Each is a list of the points to move: their index, the arm's direction,
+    how far along it they are, where the arm starts, and its full length."""
     size = len(points)
     far = [math.dist(p, center) for p in points]
     starts = [i for i in range(size) if far[i] > 520 >= far[i - 1]]
@@ -116,6 +125,10 @@ def _glyph(points, flags, box):
 
 
 def _save(glyphs, units_per_em):
+    folder = Path(__file__).resolve().parent
+    old = list(folder.glob("claude-logo-*.ttf"))
+    number = max((int(path.stem.rsplit("-", 1)[1]) for path in old), default=0) + 1
+    family = f"claude-logo-{number}"
     names = [".notdef"] + [f"logo{i}" for i in range(len(glyphs))]
     font = FontBuilder(units_per_em, isTTF=True)
     font.setupGlyphOrder(names)
@@ -127,19 +140,21 @@ def _save(glyphs, units_per_em):
     font.setupNameTable(
         {
             "copyright": "Based on the Claude logo in Codicons by Microsoft (CC BY 4.0), as in Nerd Fonts.",
-            "familyName": "Claude Logo",
+            "familyName": family,
             "styleName": "Regular",
-            "uniqueFontIdentifier": "ClaudeLogo-Regular",
-            "fullName": "Claude Logo",
-            "psName": "ClaudeLogo-Regular",
+            "uniqueFontIdentifier": family,
+            "fullName": family,
+            "psName": family,
             "version": "Version 1.0",
         }
     )
     font.setupPost()
     font.font["head"].created = font.font["head"].modified = 3881606400  # the same file every time
     font.font.recalcTimestamp = False
-    font.save(OUTPUT)
-    print(f"{OUTPUT}: {len(glyphs)} characters from U+{FIRST:X}")
+    font.save(folder / f"{family}.ttf")
+    for path in old:
+        path.unlink()
+    print(f"{family}.ttf: {len(glyphs)} characters from U+{FIRST:X}")
 
 
 if __name__ == "__main__":

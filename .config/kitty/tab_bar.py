@@ -80,9 +80,9 @@ claude_colors: dict[int, int] = {}  # window id -> color, in the OS window being
 # listed get the shell's. .zshrc sets in_claude and in_agent while those run.
 SHELL_ICON = ""
 # The Claude logo, from the font in claude-logo. The characters after it are the frames of its
-# animation, in which each arm of the logo grows and shrinks at its own rate.
+# animation, in which one arm after another shoots out and then shrinks back.
 CLAUDE_LOGO = "\U000fc000"
-CLAUDE_FRAMES = [chr(ord(CLAUDE_LOGO) + i) for i in range(1, 81)]
+CLAUDE_FRAMES = [chr(ord(CLAUDE_LOGO) + i) for i in range(1, 25)]
 SESSION_ICONS = {"in_claude": CLAUDE_LOGO, "in_agent": "󰚩"}
 PROGRAM_ICONS = {
     "nvim": "",
@@ -104,7 +104,7 @@ FOLDER_ICON = ""
 # Programs such as Claude Code report a status, and kitty's symbol for it replaces the icon.
 # The Claude logo stays while Claude is working, but moves.
 WORKING = ""
-FRAME_TIME = 0.12
+FRAME_TIME = 0.08
 frame = 0
 frame_timer = None
 
