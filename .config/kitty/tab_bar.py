@@ -1,7 +1,11 @@
 # pyright: reportMissingImports=false
 import os
 import re
+from collections import Counter
 from contextlib import suppress
+from functools import lru_cache
+from pathlib import Path
+from time import monotonic
 from kitty.boss import get_boss
 from kitty.child import cmdline_of_pid, cwd_of_process
 from kitty.fast_data_types import (
@@ -96,7 +100,10 @@ FOLDER_NAMES: dict[str, str] = {
     # "some-long-project": "project",
 }
 labels: dict[int, tuple[str, str]] = {}  # tab id -> icon and name, in the OS window being drawn
-# The folder that all of them are in. It's shown once at the right end then, not in every tab.
+# The repository with the most tabs, or the folder if it isn't in one. Its name is shown once at
+# the right end, and only tabs that are somewhere else start with theirs. Both are empty if no
+# two tabs have one in common.
+shared_repository = ""
 shared_folder = ""
 FOLDER_ICON = ""
 # Programs such as Claude Code report a status, and kitty's symbol for it replaces the icon.
@@ -183,6 +190,31 @@ def _running_program(window) -> tuple[str, str]:
     return "", window.get_cwd_of_child() or ""
 
 
+@lru_cache
+def _repository(path: str, minute: int) -> tuple[str, str]:
+    """The repository that a folder is in, as an id and its main folder, or the folder itself.
+
+    All worktrees and clones have the same id, so pull requests that each have one do too.
+    The minute is there to look again after a while, as a folder can become a repository.
+    """
+    folder = path
+    while not (folder and os.path.exists(os.path.join(folder, ".git"))):
+        if folder in ("", "/"):
+            return path, path
+        folder = os.path.dirname(folder)
+    git = os.path.join(folder, ".git")
+    with suppress(OSError, ValueError):  # In a worktree, it's a file that leads to the main one.
+        git = os.path.join(folder, Path(git).read_text().removeprefix("gitdir:").strip())
+        git = os.path.join(git, Path(git, "commondir").read_text().strip())
+        folder = re.sub(r"/?\.(git|bare)$", "", os.path.realpath(git))
+    with suppress(OSError, ValueError):
+        config = Path(git, "config").read_text()
+        url = re.search(r'\[remote "origin"\][^[]*?\surl\s*=\s*(\S+)', config)
+        if url:
+            return "/".join(re.split("[/:]", url[1].removesuffix(".git"))[-2:]), folder
+    return folder, folder
+
+
 def _folder_name(path: str) -> str:
     name = "~" if path == os.path.expanduser("~") else os.path.basename(path) or path
     if name in FOLDER_NAMES or len(name) <= LONGEST_FOLDER:
@@ -198,40 +230,55 @@ def _program_icon(command: str) -> str:
     return PROGRAM_ICONS.get(program, SHELL_ICON)
 
 
-def _icon_and_name(kitty_tab, program: str, path: str) -> tuple[str, str]:
+def _icon_and_name(
+    kitty_tab, program: str, path: str, repository: str, main_folder: str
+) -> tuple[str, str]:
     """What the tab's focused split is running, and a name for the tab."""
     window = kitty_tab.active_window
-    folder = _folder_name(path)
+    elsewhere = repository not in (shared_repository, "")
+    folder = _folder_name(main_folder)
     name = window.title
     session = next((v for v in SESSION_ICONS if v in window.user_vars), "")
     if session:
         icon, program = SESSION_ICONS[session], session.removeprefix("in_")
         if name in ("Claude Code", window.last_cmd_cmdline):  # the session has no title yet
             name = ""
-        elif not (shared_folder or re.match(re.escape(folder) + r"\b", name, re.IGNORECASE)):
-            name = f"{folder}: {name}"
     else:  # the title is the folder's path at a prompt, and the typed command while one runs
         icon = _program_icon(program)
         command, _, arguments = name.partition(" ")
         if icon != SHELL_ICON and _program_icon(command) == icon:  # the icon says it already
             name = arguments
         name = name.rsplit("/", 1)[-1]
-        if name in (folder, os.path.basename(path)):
+        if name in (_folder_name(path), os.path.basename(path)):
             name = ""
-    if not name:
-        name = os.path.basename(program).lstrip("-").lower() if shared_folder else folder
+    if not name and icon == SHELL_ICON and path != main_folder:  # in a subfolder or a worktree
+        name = os.path.basename(path)
+        if not elsewhere:  # the right end shows the repository's name already
+            name = name.removeprefix(os.path.basename(main_folder) + "-")
+        name = _folder_name(name)
+    elif not name:
+        name = folder if elsewhere else os.path.basename(program).lstrip("-").lower()
+    elif elsewhere and (session or shared_repository):
+        if not re.match(re.escape(folder) + r"\b", name, re.IGNORECASE):
+            name = f"{folder}: {name}"
     return icon, kitty_tab.name or name or window.title
 
 
 def _with_label(tab: TabBarData, index: int) -> tuple[str, TabBarData]:
-    global labels, shared_folder, frame_timer
+    global labels, shared_repository, shared_folder, frame_timer
     kitty_tab = get_boss().tab_for_id(tab.tab_id)
     if index == 1 and kitty_tab is not None:
         tabs = [t for t in kitty_tab.tab_manager_ref() if t.active_window]
         running = [_running_program(t.active_window) for t in tabs]
-        folders = {path for _, path in running if path}
-        shared_folder = _folder_name(folders.pop()) if len(folders) == 1 else ""
-        labels = {t.id: _icon_and_name(t, *r) for t, r in zip(tabs, running)}
+        minute = int(monotonic() / 60)
+        places = [_repository(path, minute) for _, path in running]
+        counts = Counter(repository for repository, _ in places if repository)
+        shared_repository, count = counts.most_common(1)[0] if counts else ("", 0)
+        if count == 1 and len(counts) > 1:
+            shared_repository = ""
+        folders = (folder for repository, folder in places if repository == shared_repository)
+        shared_folder = min(folders, key=len, default="")  # a second clone is often named repo-2
+        labels = {t.id: _icon_and_name(t, *r, *p) for t, r, p in zip(tabs, running, places)}
     icon, name = labels.get(tab.tab_id, ("", tab.title))
     status = TabAccessor(tab.tab_id).program_status[:1]
     if status == WORKING and icon == CLAUDE_LOGO:
@@ -406,7 +453,7 @@ def draw_tab(
     # cells = get_battery_cells()
     cells = []
     if shared_folder:
-        cells.append((folder_color, f" {FOLDER_ICON}  {shared_folder}"))
+        cells.append((folder_color, f" {FOLDER_ICON}  {_folder_name(shared_folder)}"))
     right_status_length = RIGHT_MARGIN if cells else 0
     for cell in cells:
         right_status_length += wcswidth(str(cell[1]))
