@@ -32,7 +32,6 @@ opts = get_options()
 icon_fg = as_rgb(0x000000)  # not opts.color16: it's None unless kitty.conf sets it
 icon_bg = as_rgb(color_as_int(opts.color8))
 bat_text_color = as_rgb(color_as_int(opts.color15))
-folder_color = as_rgb(color_as_int(opts.color8))
 background_icon_color = as_rgb(color_as_int(opts.color8))  # easier to see than the names
 # SEPARATOR_SYMBOL, SOFT_SEPARATOR_SYMBOL = ("", "")
 SEPARATOR_SYMBOL, SOFT_SEPARATOR_SYMBOL = ("", "")
@@ -107,12 +106,9 @@ PULL_REQUEST = re.compile(
 # The part of Claude Code's own logo with the version, which is at the top of a conversation.
 CONVERSATION_START = re.compile(r"^ ?[▐╭][^\w\n]*Claude Code v\d.*", re.MULTILINE)
 labels: dict[int, tuple[str, str]] = {}  # tab id -> icon and name, in the OS window being drawn
-# The repository with the most tabs, or the folder if it isn't in one. Its name is shown once at
-# the right end, and only tabs that are somewhere else start with theirs. Both are empty if no
-# two tabs have one in common.
+# The repository with the most tabs, or the folder if it isn't in one. Only tabs that are
+# somewhere else start with their own. It's empty if no two tabs have one in common.
 shared_repository = ""
-shared_folder = ""
-FOLDER_ICON = ""
 # Programs such as Claude Code report a status, and kitty's symbol for it replaces the icon.
 # The Claude logo stays while Claude is working, but moves.
 WORKING = ""
@@ -324,7 +320,7 @@ def _icon_and_name(
     name = name or pull_request
     if not name and icon == SHELL_ICON and path != main_folder:  # in a subfolder or a worktree
         name = os.path.basename(path)
-        if not elsewhere:  # the right end shows the repository's name already
+        if not elsewhere:  # most tabs are in this repository, so its name says nothing new
             name = name.removeprefix(os.path.basename(main_folder) + "-")
         name = _folder_name(name)
     elif not name:
@@ -336,7 +332,7 @@ def _icon_and_name(
 
 
 def _with_label(tab: TabBarData, index: int) -> tuple[str, TabBarData]:
-    global labels, shared_repository, shared_folder, frame_timer
+    global labels, shared_repository, frame_timer
     kitty_tab = get_boss().tab_for_id(tab.tab_id)
     if index == 1 and kitty_tab is not None:
         tabs = [t for t in kitty_tab.tab_manager_ref() if t.active_window]
@@ -347,8 +343,6 @@ def _with_label(tab: TabBarData, index: int) -> tuple[str, TabBarData]:
         shared_repository, count = counts.most_common(1)[0] if counts else ("", 0)
         if count == 1 and len(counts) > 1:
             shared_repository = ""
-        folders = (folder for repository, folder, _ in places if repository == shared_repository)
-        shared_folder = min(folders, key=len, default="")  # a second clone is often named repo-2
         labels = {t.id: _icon_and_name(t, *r, *p) for t, r, p in zip(tabs, running, places)}
     icon, name = labels.get(tab.tab_id, ("", tab.title))
     status = TabAccessor(tab.tab_id).program_status[:1]
@@ -525,8 +519,6 @@ def draw_tab(
     icon, tab = _with_label(tab, index)
     # cells = get_battery_cells()
     cells = []
-    if shared_folder:
-        cells.append((folder_color, f" {FOLDER_ICON}  {_folder_name(shared_folder)}"))
     right_status_length = RIGHT_MARGIN if cells else 0
     for cell in cells:
         right_status_length += wcswidth(str(cell[1]))
