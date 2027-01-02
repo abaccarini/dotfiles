@@ -38,7 +38,7 @@ background_icon_color = as_rgb(color_as_int(opts.color8))  # easier to see than 
 SEPARATOR_SYMBOL, SOFT_SEPARATOR_SYMBOL = ("", "")
 # SEPARATOR_SYMBOL, SOFT_SEPARATOR_SYMBOL = ("|", "|")
 RIGHT_MARGIN = 1
-REFRESH_TIME = 1  # so that a tab follows /color, which kitty isn't told about
+REFRESH_TIME = 1  # so that a tab follows what kitty isn't told about, such as /color
 ICON = "  "
 UNPLUGGED_ICONS = {
     10: "",
@@ -99,6 +99,13 @@ LONGEST_FOLDER = 16
 FOLDER_NAMES: dict[str, str] = {
     # "some-long-project": "project",
 }
+# A tab that's about a pull request shows only its number. This finds it in "PR 12", "pull request
+# #12", a link, or the name of a worktree, such as repo-pr12-fix.
+PULL_REQUEST = re.compile(
+    r"(?:(?<![a-z0-9])(?:pr|pull request)[\W_]{0,3}|/pull/)(\d+)(?![a-z0-9])", re.IGNORECASE
+)
+# The part of Claude Code's own logo with the version, which is at the top of a conversation.
+CONVERSATION_START = re.compile(r"^ ?[▐╭][^\w\n]*Claude Code v\d.*", re.MULTILINE)
 labels: dict[int, tuple[str, str]] = {}  # tab id -> icon and name, in the OS window being drawn
 # The repository with the most tabs, or the folder if it isn't in one. Its name is shown once at
 # the right end, and only tabs that are somewhere else start with theirs. Both are empty if no
@@ -114,18 +121,22 @@ frame = 0
 frame_timer = None
 
 
-def _prompt_line_color(screen: Screen) -> int:
-    """The color of the line above Claude Code's prompt, 0 while a dialog hides it."""
-    line_below = False
+def _prompt_lines(screen: Screen) -> tuple[int, int]:
+    """Where the lines above and below Claude Code's prompt are, 0 while a dialog hides them."""
+    below = 0
     for y in range(screen.lines - 1, 0, -1):
         row = str(screen.line(y))
         if row.startswith("──"):
-            line_below = True
-        elif line_below and row.startswith("❯"):
-            above = screen.line(y - 1)
-            if str(above).startswith("──"):
-                return above.cursor_from(0).fg
-    return 0
+            below = y
+        elif below and row.startswith("❯") and str(screen.line(y - 1)).startswith("──"):
+            return y - 1, below
+    return 0, 0
+
+
+def _prompt_line_color(screen: Screen) -> int:
+    """The color of the line above Claude Code's prompt, 0 while a dialog hides it."""
+    above, below = _prompt_lines(screen)
+    return screen.line(above).cursor_from(0).fg if below else 0
 
 
 def _palette_color(window) -> int:
@@ -190,18 +201,75 @@ def _running_program(window) -> tuple[str, str]:
     return "", window.get_cwd_of_child() or ""
 
 
-@lru_cache
-def _repository(path: str, minute: int) -> tuple[str, str]:
-    """The repository that a folder is in, as an id and its main folder, or the folder itself.
+def _requested_review(prompt: str) -> str:
+    """The pull request that a prompt wants reviewed, for example with /code-review high 12."""
+    if "review" not in prompt.lower():
+        return ""
+    option = r"(?:low|medium|high|xhigh|max|ultra|--max-findings \S+|--(?!max-findings)\S+) "
+    found = PULL_REQUEST.search(prompt) or re.search(rf"(?:#|^/\S+ (?:{option})*)(\d+)\b", prompt)
+    return found[1] if found else ""
 
+
+def _note_pull_request(window) -> None:
+    """Remember the pull requests that Claude Code's screen mentions, as they can scroll away."""
+    notes = window.user_vars
+    if "in_claude" not in notes:
+        for note in ("reviewed_pr", "first_pr", "branch_pr"):
+            notes.pop(note, None)
+        return
+    above, below = _prompt_lines(window.screen)
+    if not below:
+        return
+    rows = [str(window.screen.line(y)).rstrip() for y in range(window.screen.lines)]
+    # A conversation starts with the logo. Sent prompts have the same symbol as the one being
+    # typed, and their other lines are indented.
+    *before, conversation = CONVERSATION_START.split("\n".join(rows[:above]))
+    prompts = re.findall(r"^❯ (.+(?:\n  \w.*)*)", conversation, re.MULTILINE)
+    prompts = [" ".join(prompt.split()) for prompt in prompts]
+    reviews = [number for prompt in prompts if (number := _requested_review(prompt))]
+    if reviews:
+        notes["reviewed_pr"] = reviews[-1]
+    first = next((prompt for prompt in prompts if prompt[0] != "/"), "") if before else ""
+    if found := PULL_REQUEST.search(first):
+        notes["first_pr"] = found[0]
+    if before and not re.search(r"^[❯⏺✻]|⎿", conversation, re.MULTILINE):  # after /clear
+        notes.pop("reviewed_pr", None)
+        notes.pop("first_pr", None)
+    # Below the prompt, next to the mode, is the open pull request of the current branch.
+    footer = next((row for row in rows[below:] if re.match(r"\s*(⏵⏵|⏸)", row)), "")
+    if found := re.search(r"PR #(\d+)(?!\S)", footer):
+        notes["branch_pr"] = found[1]
+    elif footer:
+        notes.pop("branch_pr", None)
+
+
+def _pull_request(window, session: str, repository: str, checkout: str) -> str:
+    """The number of the pull request that a tab is about, if it is about one."""
+    notes = window.user_vars if session else {}
+    number = notes.get("reviewed_pr") or notes.get("branch_pr")
+    if not number:
+        texts = [window.title, window.last_cmd_cmdline, notes.get("first_pr", "")] * bool(session)
+        if os.path.basename(checkout) != os.path.basename(repository):
+            texts.append(os.path.basename(checkout))
+        found = PULL_REQUEST.search("\n".join(texts))
+        number = found[1] if found else ""
+    return f"#{number}" if number else ""
+
+
+@lru_cache
+def _repository(path: str, minute: int) -> tuple[str, str, str]:
+    """The repository that a folder is in: an id, its main folder, and the worktree's folder.
+
+    All three are the folder itself if it isn't in a repository.
     All worktrees and clones have the same id, so pull requests that each have one do too.
     The minute is there to look again after a while, as a folder can become a repository.
     """
     folder = path
     while not (folder and os.path.exists(os.path.join(folder, ".git"))):
         if folder in ("", "/"):
-            return path, path
+            return path, path, path
         folder = os.path.dirname(folder)
+    checkout = folder
     git = os.path.join(folder, ".git")
     with suppress(OSError, ValueError):  # In a worktree, it's a file that leads to the main one.
         git = os.path.join(folder, Path(git).read_text().removeprefix("gitdir:").strip())
@@ -211,8 +279,8 @@ def _repository(path: str, minute: int) -> tuple[str, str]:
         config = Path(git, "config").read_text()
         url = re.search(r'\[remote "origin"\][^[]*?\surl\s*=\s*(\S+)', config)
         if url:
-            return "/".join(re.split("[/:]", url[1].removesuffix(".git"))[-2:]), folder
-    return folder, folder
+            return "/".join(re.split("[/:]", url[1].removesuffix(".git"))[-2:]), folder, checkout
+    return folder, folder, checkout
 
 
 def _folder_name(path: str) -> str:
@@ -231,7 +299,7 @@ def _program_icon(command: str) -> str:
 
 
 def _icon_and_name(
-    kitty_tab, program: str, path: str, repository: str, main_folder: str
+    kitty_tab, program: str, path: str, repository: str, main_folder: str, checkout: str
 ) -> tuple[str, str]:
     """What the tab's focused split is running, and a name for the tab."""
     window = kitty_tab.active_window
@@ -239,9 +307,11 @@ def _icon_and_name(
     folder = _folder_name(main_folder)
     name = window.title
     session = next((v for v in SESSION_ICONS if v in window.user_vars), "")
+    pull_request = _pull_request(window, session, repository, checkout)
     if session:
         icon, program = SESSION_ICONS[session], session.removeprefix("in_")
-        if name in ("Claude Code", window.last_cmd_cmdline):  # the session has no title yet
+        # Before a session has a title, it's one of these.
+        if pull_request or name in ("Claude Code", window.last_cmd_cmdline):
             name = ""
     else:  # the title is the folder's path at a prompt, and the typed command while one runs
         icon = _program_icon(program)
@@ -251,6 +321,7 @@ def _icon_and_name(
         name = name.rsplit("/", 1)[-1]
         if name in (_folder_name(path), os.path.basename(path)):
             name = ""
+    name = name or pull_request
     if not name and icon == SHELL_ICON and path != main_folder:  # in a subfolder or a worktree
         name = os.path.basename(path)
         if not elsewhere:  # the right end shows the repository's name already
@@ -258,7 +329,7 @@ def _icon_and_name(
         name = _folder_name(name)
     elif not name:
         name = folder if elsewhere else os.path.basename(program).lstrip("-").lower()
-    elif elsewhere and (session or shared_repository):
+    elif elsewhere and (session or shared_repository or name == pull_request):
         if not re.match(re.escape(folder) + r"\b", name, re.IGNORECASE):
             name = f"{folder}: {name}"
     return icon, kitty_tab.name or name or window.title
@@ -272,11 +343,11 @@ def _with_label(tab: TabBarData, index: int) -> tuple[str, TabBarData]:
         running = [_running_program(t.active_window) for t in tabs]
         minute = int(monotonic() / 60)
         places = [_repository(path, minute) for _, path in running]
-        counts = Counter(repository for repository, _ in places if repository)
+        counts = Counter(repository for repository, *_ in places if repository)
         shared_repository, count = counts.most_common(1)[0] if counts else ("", 0)
         if count == 1 and len(counts) > 1:
             shared_repository = ""
-        folders = (folder for repository, folder in places if repository == shared_repository)
+        folders = (folder for repository, folder, _ in places if repository == shared_repository)
         shared_folder = min(folders, key=len, default="")  # a second clone is often named repo-2
         labels = {t.id: _icon_and_name(t, *r, *p) for t, r, p in zip(tabs, running, places)}
     icon, name = labels.get(tab.tab_id, ("", tab.title))
@@ -388,6 +459,8 @@ def _draw_right_status(screen: Screen, is_last: bool, cells: list) -> int:
 
 
 def _redraw_tab_bar(_):
+    for window in get_boss().all_windows:
+        _note_pull_request(window)
     tm = get_boss().active_tab_manager
     if tm is not None:
         tm.mark_tab_bar_dirty()
